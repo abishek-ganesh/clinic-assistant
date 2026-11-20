@@ -4,7 +4,7 @@ The page: https://clinic-assistant-mocha.vercel.app
 
 ## Before class
 1. Open the page and ask one question, so the first request of the night is not the one the room watches. A serverless function that has been idle takes a moment longer to start.
-2. Check https://clinic-assistant-mocha.vercel.app/health says `"status": "ok"`.
+2. Check https://clinic-assistant-mocha.vercel.app/health/ready says `"database": true`. Do this the day before as well: if the database is paused, waking it takes a few minutes. (`/health` only reads config, so it says "ok" even when the database is down.)
 
 ## The four questions (they are the four examples on the page)
 
@@ -37,7 +37,8 @@ Before class: run through the booking once and connect the MCP server once, on t
 ## If something fails live
 - **A slow first answer:** it is a cold start. Ask again.
 - **"Too many requests":** each visitor gets 10 requests a minute in total across the Ask page, the booking page and the MCP server. Wait a minute.
-- **An error that persists:** check `/health`, then switch to the recorded capture of the same four questions in the session deck. Do not debug in front of the room.
+- **An error that persists:** check `/health/ready`, then switch to the recorded capture of the same four questions in the session deck. Do not debug in front of the room.
 - **A token email does not arrive:** check spam, then `/health` should show `"email": true`. One address gets three links an hour. A student who is stuck can use a new link later; the old token keeps working until a new link is opened.
 - **The class code leaked:** `uv run scripts/tokens.py class-code new` makes a new one, and `class-code close` stops sign-ups. Tokens already issued keep working.
+- **`/health/ready` says `"database": false`:** the Supabase project is paused or down. Resume it from the Supabase dashboard (a few minutes) and use the recorded capture meanwhile. The daily keep-alive should prevent this, so also check the Keep-alive workflow's last run in the GitHub Actions tab.
 - **To stop all traffic:** set `kill_switch` to `true` in the `app_settings` table.

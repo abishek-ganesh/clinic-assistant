@@ -1,0 +1,26 @@
+# Calls the live app once a day. /health/ready runs one database query, and that query is
+# the activity that keeps the Free Supabase project from pausing (it pauses after about a
+# week with too little activity). A failed run emails the repo owner: that email is the
+# alert that the database is down. GitHub turns off scheduled workflows in a repo with no
+# commits for 60 days; the Actions tab has a button to turn this one back on.
+name: Keep-alive
+
+on:
+  schedule:
+    - cron: "17 13 * * *"  # daily at 13:17 UTC; runs on the hour are often delayed
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APP_URL: https://clinic-assistant-mocha.vercel.app
+
+jobs:
+  ping:
+    name: Query the database through the app
+    runs-on: ubuntu-24.04  # pinned: ubuntu-latest moves to 26 mid-course
+    timeout-minutes: 5
+    steps:
+      # --retry covers a cold start or a brief blip (it retries 5xx, including 503)
+      - run: curl --fail --silent --show-error --retry 3 --retry-delay 20 --max-time 30 "$APP_URL/health/ready"

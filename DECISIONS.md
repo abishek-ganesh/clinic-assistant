@@ -318,6 +318,17 @@ Three thin slices built on Nov 11, 2026, one per later stage of the course: a bo
 - **Why the choice is remembered only on wide screens:** on a phone the sheet covers the page, so it should always start closed.
 - **Teaching angle:** the same lesson as D67, now with a switch: show the room the product, then flip the switch and show the machinery.
 
+## Hosting (Nov 19, 2026)
+
+### D70. Free Supabase for the whole term, kept awake by a daily query; rebuilt from the repo per cohort
+- **Context:** the `teaching` project is on Supabase's Free plan, which pauses a project after about a week with too little database activity and keeps no backups. This is not a demo-day app: students call the class endpoint whenever they do homework, so a paused database breaks their work, not only the demo. Quiet stretches are real: Thanksgiving week and the 19-day holiday break.
+- **Considered:** moving the project to the paid organization (no pausing, daily backups, about $10 a month, about $50 for the term); running only on demo days and accepting pauses in between; a local stack only (the deployed app and the students' endpoint need a hosted database).
+- **Why Free plus a keep-alive:** everything except the request log can be rebuilt from this repo, so backups buy little, and one daily query is all that stops a pause. `/health/ready` runs one cheap query (`db.ping()`, a one-row read of `app_settings`) and answers 503 when the database does not answer. `.github/workflows/keepalive.yml` calls it once a day. A failed run emails the repo owner, so a database problem shows up before class rather than during it.
+- **Why a new route, not a change to `/health`:** `/health` is documented as cheap and safe to poll, and it reads config only, so it says "ok" while the database is paused. That made the old pre-class check prove nothing about the database. `/health` keeps its contract; DEMO.md now checks `/health/ready`.
+- **One-command rebuild:** `scripts/bootstrap.sh local|hosted` runs the migrations (which already hold the reference data), loads the handbook, sets a class code, mints an instructor token and runs `student_smoke.py`. `local` exports the local stack's URL and key, which take priority over `.env`, so it cannot touch the hosted project. `hosted` asks you to type the project ref first, because it rotates the class code. The unused `seed.sql` setting is off: there is no seed file.
+- **Between terms (early May 2027):** export `usage_log` to CSV (the only data that cannot be rebuilt), then delete the project. Deleting also removes the students' emails in `student_tokens` and `token_requests`. The next cohort runs `bootstrap.sh hosted` on a new project.
+- **Teaching angle:** a health check has to exercise the dependency it reports on. "Configured" and "working" are different claims, and only one of them is useful at 7:55 PM before class.
+
 ## What broke and how we fixed it
 
 ### Phase 0
@@ -349,3 +360,6 @@ Three thin slices built on Nov 11, 2026, one per later stage of the course: a bo
 **Checked on the deployed app (Nov 11, 2026):** `/book`, `/stats` and `/api/stats` load; `GET /mcp` answers 405; a `tools/list` request to `POST /mcp` answers 200 with both tools and no redirect; and the stats page counts `booking` and `mcp` rows, so the migration from the first item is applied and MCP tool calls are being logged. A Claude Code session connected to the live server and called both tools with real results (`docs/mcp-transcript-claude-code.md`).
 
 **Not yet verified on the deployed app:** that `x-forwarded-for` carries the caller's address for MCP calls, and that a claude.ai connector connects and calls a tool. The `eval` job in GitHub Actions has not passed yet: its first runs stopped with "Missing credentials" because the five repository secrets were not set (the `test` job passed).
+
+### Hosting
+- **The local stack could not start beside another project's.** `supabase start` uses ports 54321 to 54329 by default, and another repo's local stack already held them. Fix: this project's local ports are now 54380 to 54389 (`supabase/config.toml`). Lesson: every repo's local stack on one machine needs its own port range, the same reason `scripts/check_migrations.sh` takes `CHECK_PORT`.

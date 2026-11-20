@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import pipeline
+from app import db, pipeline
 from app.access import DENIALS, authorize, authorize_demo, client_ip, hash_ip, log_usage
 from app.booking_routes import router as booking_router
 from app.config import get_settings
@@ -86,6 +86,25 @@ def health() -> dict:
         "email": bool(settings.resend_api_key and settings.email_from),
         "base_url": settings.base_url,
     }
+
+
+@app.get("/health/ready")
+async def health_ready() -> JSONResponse:
+    """Runs one database query, so a paused or unreachable Supabase project shows up here.
+
+    /health only reads config and says "ok" even when the database is down. The daily
+    keep-alive workflow calls this route, and that query is the activity that stops a Free
+    project from pausing.
+    """
+    started = time.perf_counter()
+    no_store = {"Cache-Control": "no-store"}
+    try:
+        await db.ping()
+    except Exception:
+        logger.exception("readiness check: database query failed")
+        return JSONResponse({"status": "down", "database": False}, 503, headers=no_store)
+    body = {"status": "ok", "database": True, "latency_ms": _elapsed_ms(started)}
+    return JSONResponse(body, headers=no_store)
 
 
 @app.post("/api/ask")

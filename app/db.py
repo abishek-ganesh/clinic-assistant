@@ -16,3 +16,9 @@ async def get_db() -> AsyncClient:
             raise RuntimeError("SUPABASE_URL and SUPABASE_SECRET_KEY must be set")
         _client = await acreate_client(settings.supabase_url, settings.supabase_secret_key)
     return _client
+
+
+async def ping() -> None:
+    """One real query. Raises if the project is paused, unreachable or the key is wrong."""
+    db = await get_db()
+    await db.table("app_settings").select("key").limit(1).execute()

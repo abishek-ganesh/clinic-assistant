@@ -3,11 +3,13 @@
 # A string used to distinguish different Supabase projects on the same host. Defaults to the
 # working directory name when running `supabase init`.
 project_id = "clinic-assistant"
+# Local ports are 5438x, not the CLI's default 5432x, so this stack can run beside other
+# projects' local stacks on the same machine.
 
 [api]
 enabled = true
 # Port to use for the API URL.
-port = 54321
+port = 54381
 # Schemas to expose in your API. Tables, views and stored procedures in this schema will get API
 # endpoints. `public` and `graphql_public` schemas are included by default.
 schemas = ["public", "graphql_public"]
@@ -26,9 +28,9 @@ enabled = false
 
 [db]
 # Port to use for the local database URL.
-port = 54322
+port = 54382
 # Port used by db diff command to initialize the shadow database.
-shadow_port = 54320
+shadow_port = 54380
 # Maximum amount of time to wait for health check when starting the local database.
 health_timeout = "2m"
 # The database major version to use. This has to be the same as your remote database's. Run `SHOW
@@ -38,7 +40,7 @@ major_version = 17
 [db.pooler]
 enabled = false
 # Port to use for the local connection pooler.
-port = 54329
+port = 54389
 # Specifies when a server connection can be reused by other clients.
 # Configure one of the supported pooler modes: `transaction`, `session`.
 pool_mode = "transaction"
@@ -58,11 +60,9 @@ enabled = true
 schema_paths = []
 
 [db.seed]
-# If enabled, seeds the database after migrations during a db reset.
-enabled = true
-# Specifies an ordered list of seed files to load during db reset.
-# Supports glob patterns relative to supabase directory: "./seeds/*.sql"
-sql_paths = ["./seed.sql"]
+# Off: there is no seed file. Reference data (settings, providers, schedule, closures) lives
+# in the migrations, and scripts/ingest.py loads the handbook. scripts/bootstrap.sh runs both.
+enabled = false
 
 [db.network_restrictions]
 # Enable management of network restrictions.
@@ -88,7 +88,7 @@ enabled = true
 [studio]
 enabled = true
 # Port to use for Supabase Studio.
-port = 54323
+port = 54383
 # External URL of the API server that frontend connects to.
 api_url = "http://127.0.0.1"
 # OpenAI API Key to use for Supabase AI in the Supabase Studio.
@@ -99,10 +99,10 @@ openai_api_key = "env(OPENAI_API_KEY)"
 [inbucket]
 enabled = true
 # Port to use for the email testing server web interface.
-port = 54324
+port = 54384
 # Uncomment to expose additional ports for testing user applications that send emails.
-# smtp_port = 54325
-# pop3_port = 54326
+# smtp_port = 54385
+# pop3_port = 54386
 # admin_email = "admin@email.com"
 # sender_name = "Admin"
 
@@ -370,7 +370,7 @@ deno_version = 2
 
 [analytics]
 enabled = true
-port = 54327
+port = 54387
 # Configure one of the supported backends: `postgres`, `bigquery`.
 backend = "postgres"
 

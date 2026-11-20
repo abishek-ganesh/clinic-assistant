@@ -428,7 +428,7 @@ Step 2   the student opens the link and presses "Show my token"
 
 | Piece | File | What it does |
 |---|---|---|
-| Entry point | `app/main.py` | The Ask and class-endpoint routes (`/`, `/api/ask`, `/v1/chat/completions`, `/v1/models`, `/health`), and the wiring for the booking, stats and MCP routes |
+| Entry point | `app/main.py` | The Ask and class-endpoint routes (`/`, `/api/ask`, `/v1/chat/completions`, `/v1/models`, `/health`, `/health/ready`), and the wiring for the booking, stats and MCP routes |
 | Pipeline | `app/pipeline.py` | One question end to end; the gate that decides in code |
 | Settings | `app/config.py` | Every env var and model id in one place; `/health` reports which providers have keys, never the keys |
 | Thresholds | `app/thresholds.py` | Every number the code decides with, one comment each |

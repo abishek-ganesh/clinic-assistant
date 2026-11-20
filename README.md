@@ -58,6 +58,15 @@ scripts/check_migrations.sh
 supabase db push
 ```
 
+Rebuild the whole database from the repo with one command: migrations (which hold the reference data), the handbook, a class code, an instructor token and an end-to-end check.
+
+```bash
+scripts/bootstrap.sh local     # a local Supabase stack in Docker, on ports 54380-54389
+scripts/bootstrap.sh hosted    # the project in SUPABASE_PROJECT_REF; asks you to confirm first
+```
+
+The hosted project is on Supabase's Free plan, which pauses a project after about a week without database activity. `.github/workflows/keepalive.yml` calls `/health/ready`, which runs one real query, every day to prevent that.
+
 ## The handbook
 
 ```bash
