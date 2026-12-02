@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/stats.css">
   <script src="/static/stats.js" defer></script>
+  <script src="/static/learn.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to the numbers</a>
@@ -36,7 +37,7 @@
     <div class="page-head">
       <div class="intro">
         <h1>Usage stats</h1>
-        <p>Every request writes one row to a log. This page adds them up.</p>
+        <p>Every request writes one row to a log. This page adds them up. <button class="learn" type="button" data-learn="observability">i</button></p>
         <details class="prompt">
           <summary>What is observability?</summary>
           <p class="more-text">Every request to this app writes one row to a log: how long it took, how many tokens it used and what the code decided. This page counts those rows. Watching a running system through numbers like these is called observability.</p>
@@ -81,7 +82,7 @@
             <p id="tile-requests-detail" class="tile-detail"></p>
           </div>
           <div class="tile card">
-            <p class="tile-label">Cost this month</p>
+            <p class="tile-label">Cost this month <button class="learn" type="button" data-learn="cost">i</button></p>
             <p id="tile-cost" class="tile-value"></p>
             <div class="cap-track" aria-hidden="true"><div id="tile-cost-fill" class="cap-fill"></div></div>
             <p id="tile-cost-detail" class="tile-detail"></p>
@@ -92,7 +93,7 @@
             <p id="tile-latency-detail" class="tile-detail"></p>
           </div>
           <div class="tile card">
-            <p class="tile-label">Decline rate</p>
+            <p class="tile-label">Decline rate <button class="learn" type="button" data-learn="evals">i</button></p>
             <p id="tile-decline" class="tile-value"></p>
             <p id="tile-decline-detail" class="tile-detail"></p>
           </div>

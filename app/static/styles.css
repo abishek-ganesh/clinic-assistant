@@ -1,6 +1,6 @@
 /* Family Clinic Assistant: shared styles for every page.
    Order: tokens, base, header, page layout, buttons and chips, cards, search box,
-   disclosures, the dark inspector panel, states, small screens.
+   disclosures, course notes, the dark inspector panel, states, small screens.
    Page files (ask.css, book.css, stats.css, token.css) add only what is unique to them. */
 
 :root {
@@ -478,6 +478,69 @@ main.wrap { padding-top: var(--space-6); padding-bottom: var(--space-7); }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Course notes: a small "i" button that opens what this piece does and which unit covers it.
+   The copy and the behavior are in learn.js. */
+
+.learn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-left: 0.25rem;
+  padding: 0;
+  vertical-align: -0.15em;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  background: transparent;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 0.75rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0.55;
+  cursor: pointer;
+}
+/* A larger area to tap than the circle you see */
+.learn::after { content: ""; position: absolute; inset: -0.5rem; }
+.learn:hover, .learn:focus-visible, .learn[aria-expanded="true"] { opacity: 1; }
+.no-learn .learn { display: none; }
+
+.learn-pop {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(21rem, calc(100vw - 1.5rem));
+  padding: var(--space-4) var(--space-5) var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--white);
+  color: var(--ink);
+  box-shadow: var(--shadow-lift);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+.learn-pop:focus-visible { outline: none; }
+.learn-unit {
+  display: inline-block;
+  padding: 0.125rem 0.625rem;
+  border-radius: 999px;
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.learn-title {
+  margin-top: var(--space-2);
+  color: var(--navy-deep);
+  font-family: var(--font-display);
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.learn-kicker { margin-top: var(--space-3); color: var(--slate); font-size: 0.75rem; font-weight: 600; }
 
 /* The dark inspector panel: what happened under the hood */
 

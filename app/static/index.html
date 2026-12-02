@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="/static/ask.css">
   <script src="/static/hood.js"></script>
   <script src="/static/app.js" defer></script>
+  <script src="/static/learn.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#question">Skip to the question box</a>
@@ -41,7 +42,7 @@
     <section class="split-main" aria-labelledby="ask-title">
       <div class="ask-hero">
         <h1 id="ask-title">How can we help today?</h1>
-        <p class="ask-lede">Answers come from the clinic handbook, with sources. Under the hood shows how each answer was made.</p>
+        <p class="ask-lede">Answers come from the clinic handbook, with sources. Under the hood shows how each answer was made. <button class="learn" type="button" data-learn="rag">i</button></p>
 
         <form id="ask-form" class="ask-form" novalidate>
           <label class="sr-only" for="question">Your question</label>
@@ -82,7 +83,7 @@
 
       <div id="results" hidden>
         <section id="emergency" class="emergency" role="alert" hidden>
-          <p class="emergency-kicker">Possible emergency</p>
+          <p class="emergency-kicker">Possible emergency <button class="learn" type="button" data-learn="guardrail">i</button></p>
           <p id="emergency-text" class="emergency-text"></p>
           <p class="emergency-note">Code wrote this message, not a model. The emergency score crossed its line, so the pipeline stopped before retrieval and nothing was generated.</p>
         </section>
@@ -117,15 +118,15 @@
       <!-- Before the first question: what each stage will show -->
       <ol id="intro" class="intro">
         <li class="ins-section">
-          <p class="ins-label">1 · A judgment model decides whether to answer</p>
+          <p class="ins-label">1 · A judgment model decides whether to answer <button class="learn" type="button" data-learn="judgment">i</button></p>
           <p class="ins-note">Two scores: is this an emergency, and does the handbook cover it? Code compares each to a fixed line.</p>
         </li>
         <li class="ins-section">
-          <p class="ins-label">2 · Retrieval finds the best passages</p>
+          <p class="ins-label">2 · Retrieval finds the best passages <button class="learn" type="button" data-learn="retrieval">i</button></p>
           <p class="ins-note">The question becomes a vector and the database returns the 10 nearest passages. A reranker then reads each one next to the question and keeps the 4 that answer it best.</p>
         </li>
         <li class="ins-section">
-          <p class="ins-label">3 · The model writes from those passages only</p>
+          <p class="ins-label">3 · The model writes from those passages only <button class="learn" type="button" data-learn="generation">i</button></p>
           <p class="ins-note">A short answer that cites its passages. You can open the exact prompt.</p>
         </li>
       </ol>
@@ -138,7 +139,7 @@
       <!-- After a question: the same stages, filled in by app.js -->
       <div id="hood" class="hood" hidden>
         <section class="ins-section" aria-labelledby="judgment-label">
-          <p id="judgment-label" class="ins-label">1 · A judgment model decides whether to answer</p>
+          <p id="judgment-label" class="ins-label">1 · A judgment model decides whether to answer <button class="learn" type="button" data-learn="judgment">i</button></p>
 
           <div class="meter" id="meter-scope">
             <div class="meter-row">
@@ -166,13 +167,13 @@
         </section>
 
         <section id="hood-evidence" class="ins-section" aria-labelledby="evidence-label">
-          <p id="evidence-label" class="ins-label">2 · Retrieval finds the best passages</p>
+          <p id="evidence-label" class="ins-label">2 · Retrieval finds the best passages <button class="learn" type="button" data-learn="retrieval">i</button></p>
           <p id="evidence-note" class="ins-note"></p>
           <ol id="passages" class="passages"></ol>
         </section>
 
         <section id="hood-prompt" class="ins-section" aria-labelledby="prompt-label">
-          <p id="prompt-label" class="ins-label">3 · The model writes from those passages only</p>
+          <p id="prompt-label" class="ins-label">3 · The model writes from those passages only <button class="learn" type="button" data-learn="generation">i</button></p>
           <details id="prompt" class="prompt">
             <summary>
               <span class="when-closed">Show the exact prompt</span>

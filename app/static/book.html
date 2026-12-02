@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="/static/book.css">
   <script src="/static/hood.js"></script>
   <script src="/static/book.js" defer></script>
+  <script src="/static/learn.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#message">Skip to the message box</a>
@@ -43,7 +44,7 @@
         <div class="chat-head">
           <div>
             <h1 id="book-title">Book a visit</h1>
-            <p class="chat-lede">The assistant can look and suggest. Only you can confirm. The schedule is made up, so no real appointment is booked and no personal details are needed.</p>
+            <p class="chat-lede">The assistant can look and suggest. Only you can confirm. The schedule is made up, so no real appointment is booked and no personal details are needed. <button class="learn" type="button" data-learn="agent">i</button></p>
           </div>
           <button id="start-over" class="outline-button" type="button" hidden>Start over</button>
         </div>
@@ -102,6 +103,7 @@
           <p class="card-kicker">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>
             Suggested time · nothing is booked yet
+            <button class="learn" type="button" data-learn="confirm">i</button>
           </p>
           <p id="proposal-slot" class="proposal-slot"></p>
           <p id="proposal-type" class="proposal-type"></p>
@@ -131,7 +133,7 @@
       </ol>
       <p id="meta" class="ins-meta"></p>
 
-      <p class="ins-box">The model has two tools: look up open times, and propose one. It has no tool that books. Your Confirm press goes straight to code, which checks a signature only this server can make.</p>
+      <p class="ins-box">The model has two tools: look up open times, and propose one. It has no tool that books. Your Confirm press goes straight to code, which checks a signature only this server can make. <button class="learn" type="button" data-learn="tools">i</button></p>
 
       <details id="signed" class="prompt" hidden>
         <summary>

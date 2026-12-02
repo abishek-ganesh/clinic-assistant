@@ -329,6 +329,15 @@ Three thin slices built on Nov 11, 2026, one per later stage of the course: a bo
 - **Between terms (early May 2027):** export `usage_log` to CSV (the only data that cannot be rebuilt), then delete the project. Deleting also removes the students' emails in `student_tokens` and `token_requests`. The next cohort runs `bootstrap.sh hosted` on a new project.
 - **Teaching angle:** a health check has to exercise the dependency it reports on. "Configured" and "working" are different claims, and only one of them is useful at 7:55 PM before class.
 
+## Course notes (Dec 1, 2026)
+
+### D71. Course notes behind small "i" buttons, one shared popover
+- **Context:** the app is the Session 1 demo and the in-class build all course, so each piece should say which unit covers it and what a student will learn there. The pages were just cleaned up (D67), so that text must not sit on the page.
+- **Considered:** a "Course map" page of its own (one more tab, and the note is far from the thing it explains); `<details>` disclosures like the ones already on Stats (they push the page down, and 13 of them is clutter); hover tooltips (no hover on a phone, and too small for three short paragraphs).
+- **Why a button and a popover:** nothing shows until asked for, and the note opens next to the piece it explains. Each button is one line of plain markup, `<button class="learn" data-learn="rag">i</button>`, and all the copy sits in one object in `app/static/learn.js`, so changing a unit name or a sentence is a one-file edit. The browser's Popover API gives Escape and click-outside closing for free, with no library. A browser without it hides the buttons and loses nothing else.
+- **Scope:** 13 notes. Ask: answering from a document, the judgment scores, retrieval and reranking, the prompt, the emergency message. Book: the agent, Confirm, the tools (and MCP). Stats: observability, cost, decline rate. API token: the first model call, the limits. Unit numbers follow the cohort's Canvas (Agents are Unit 4, MCP is Unit 5).
+- **Teaching angle:** copy is data. Keeping every sentence in one place, away from the markup and the behavior, is what makes it cheap to keep true as the course changes.
+
 ## What broke and how we fixed it
 
 ### Phase 0
