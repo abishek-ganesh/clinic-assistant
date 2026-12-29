@@ -131,6 +131,7 @@ def chat_request(**overrides) -> ChatRequest:
         "max_tokens": 256,
         "stream": False,
         "ignored_params": [],
+        "prompt_bytes": 18,
     }
     return ChatRequest(**{**fields, **overrides})
 

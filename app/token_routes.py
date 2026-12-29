@@ -79,7 +79,7 @@ async def _check_visitor(request: Request) -> tuple[str | None, JSONResponse | N
     try:
         ip = client_ip(request)
         ip_hash = hash_ip(ip)
-        decision = await authorize_demo(ip)
+        decision = await authorize_demo(ip, uses_model=False)
     except Exception:
         logger.exception("token page access check failed")
         return None, _error(502, "upstream_error", UPSTREAM_MESSAGE)

@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app import agent, booking_routes
 from app.models import AccessDecision
+from app.thresholds import BOOKING_RESERVE_USD
 
 app = FastAPI()
 app.include_router(booking_routes.router)
@@ -24,7 +25,9 @@ def wired(monkeypatch, use_settings):
     use_settings(supabase_secret_key="sb_secret_test")
     state = {
         "decision": AccessDecision(allowed=True),
+        "started": [],
         "logged": [],
+        "start_error": None,
         "turns": [],
         "confirms": [],
         "turn": agent.Turn(
@@ -43,7 +46,18 @@ def wired(monkeypatch, use_settings):
     async def fake_log_usage(**row):
         state["logged"].append(row)
 
+    async def fake_start_usage(**row):
+        if state["start_error"]:
+            raise state["start_error"]
+        state["started"].append(row)
+        return len(state["started"])
+
+    async def fake_finish_usage(usage_id, **fields):
+        # usage_log ends up with one row: what start wrote, completed by finish
+        state["logged"].append({**state["started"][usage_id - 1], **fields})
+
     async def fake_run_turn(messages):
+        assert state["started"], "the usage row must be written before the agent runs"
         state["turns"].append((messages, None, None))
         if isinstance(state["turn"], Exception):
             raise state["turn"]
@@ -55,6 +69,8 @@ def wired(monkeypatch, use_settings):
 
     monkeypatch.setattr(booking_routes, "authorize_demo", fake_authorize_demo)
     monkeypatch.setattr(booking_routes, "log_usage", fake_log_usage)
+    monkeypatch.setattr(booking_routes, "start_usage", fake_start_usage)
+    monkeypatch.setattr(booking_routes, "finish_usage", fake_finish_usage)
     monkeypatch.setattr(booking_routes.agent, "run_turn", fake_run_turn)
     monkeypatch.setattr(booking_routes.agent, "confirm_turn", fake_confirm_turn)
     return state
@@ -201,6 +217,28 @@ def test_other_denials_keep_their_status(wired, reason, status):
     response = client.post("/api/book", json={"message": "hi"})
     assert response.status_code == status
     assert response.json()["error"]["code"] == reason
+
+
+def test_the_open_pages_budget_running_out_reads_as_spend_cap(wired):
+    wired["decision"] = AccessDecision(allowed=False, reason="open_spend_cap")
+    response = client.post("/api/book", json={"message": "hi"})
+    assert (response.status_code, response.json()["error"]["code"]) == (429, "spend_cap")
+    assert wired["logged"][0]["detail"] == "open_spend_cap"
+    assert wired["turns"] == []
+
+
+def test_a_turn_reserves_its_spend_before_the_agent_runs(wired):
+    client.post("/api/book", json={"message": "hi"})
+    [row] = wired["started"]
+    assert (row["surface"], row["reserve_usd"]) == ("booking", BOOKING_RESERVE_USD)
+    assert row["client_ip_hash"]
+
+
+def test_a_turn_fails_closed_when_the_usage_row_cannot_be_written(wired):
+    wired["start_error"] = RuntimeError("database unreachable")
+    response = client.post("/api/book", json={"message": "hi"})
+    assert (response.status_code, response.json()["error"]["code"]) == (502, "upstream_error")
+    assert wired["turns"] == [], "the agent must not run for a turn nobody is counting"
 
 
 def test_a_failed_access_check_fails_closed(wired, monkeypatch):

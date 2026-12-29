@@ -39,7 +39,8 @@ def wired(monkeypatch, use_settings):
     use_settings(supabase_secret_key="sb_secret_test")
     state = {"decision": AccessDecision(allowed=True), "logged": [], "ips": [], "schedule": []}
 
-    async def fake_authorize_demo(ip):
+    async def fake_authorize_demo(ip, uses_model=True):
+        assert not uses_model, "MCP tools call no paid model"
         state["ips"].append(ip)
         if isinstance(state["decision"], Exception):
             raise state["decision"]

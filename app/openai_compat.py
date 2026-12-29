@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from app.config import get_settings
 from app.models import ChatRequest, ChatResult
-from app.thresholds import DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS
+from app.thresholds import DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS, MAX_PROMPT_BYTES, MAX_PROMPT_TURNS
 
 # Sampling and scoring parameters the Claude API no longer accepts. Dropped, then reported.
 IGNORED_PARAMS = (
@@ -142,6 +142,26 @@ def _max_tokens(body: dict) -> int:
     return DEFAULT_MAX_TOKENS
 
 
+def _prompt_bytes(system: str | None, messages: list[dict]) -> int:
+    """UTF-8 size of everything the model will read. Refuses a prompt over either limit."""
+    if len(messages) > MAX_PROMPT_TURNS:
+        raise UnsupportedRequest(
+            f"This conversation has {len(messages)} turns and the limit is {MAX_PROMPT_TURNS}. "
+            "Send fewer earlier messages.",
+            "messages",
+            "context_length_exceeded",
+        )
+    size = len((system or "").encode()) + sum(len(turn["content"].encode()) for turn in messages)
+    if size > MAX_PROMPT_BYTES:
+        raise UnsupportedRequest(
+            f"This prompt is {size:,} bytes and the limit is {MAX_PROMPT_BYTES:,} "
+            "(about 20,000 tokens). Send a shorter prompt or fewer earlier messages.",
+            "messages",
+            "context_length_exceeded",
+        )
+    return size
+
+
 def translate_request(body: dict) -> ChatRequest:
     """Validate an OpenAI chat-completions body and translate it to Anthropic's shape."""
     if not isinstance(body, dict):
@@ -157,6 +177,7 @@ def translate_request(body: dict) -> ChatRequest:
         max_tokens=_max_tokens(body),
         stream=bool(body.get("stream", False)),
         ignored_params=[name for name in IGNORED_PARAMS if body.get(name) is not None],
+        prompt_bytes=_prompt_bytes(system, messages),
     )
 
 

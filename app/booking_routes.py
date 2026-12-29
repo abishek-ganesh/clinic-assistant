@@ -1,6 +1,7 @@
 """Routes for the booking page: GET /book serves it, POST /api/book runs one agent turn.
 
-Same shape as /api/ask in main.py: validate, check access, call one function, log usage.
+Same shape as /api/ask in main.py: validate, check access, write the usage row, call one
+function, fill in what it cost.
 The server keeps no conversation: the page sends the earlier turns back each time, and
 nothing in them can cause a booking. Only a Confirm press carrying a confirmation this server
 signed can, and that goes to code, not to the model.
@@ -14,9 +15,18 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from app import agent
-from app.access import DENIALS, authorize_demo, client_ip, hash_ip, log_usage
+from app.access import (
+    DENIALS,
+    authorize_demo,
+    client_ip,
+    finish_usage,
+    hash_ip,
+    log_usage,
+    start_usage,
+)
 from app.schedule import BookingError, parse_slot_id
 from app.thresholds import (
+    BOOKING_RESERVE_USD,
     MAX_BOOKING_HISTORY,
     MAX_BOOKING_MESSAGE_CHARS,
     MAX_BOOKING_TURN_CHARS,
@@ -26,7 +36,11 @@ logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
 
 # The same short codes and wording the demo page uses (see main.py).
-DEMO_CODES = {"rate_limit_minute": "rate_limited", "spend_cap": "spend_cap"}
+DEMO_CODES = {
+    "rate_limit_minute": "rate_limited",
+    "spend_cap": "spend_cap",
+    "open_spend_cap": "spend_cap",
+}
 UPSTREAM_MESSAGE = "A model provider failed to respond. Try again in a moment."
 
 router = APIRouter()
@@ -131,6 +145,16 @@ async def api_book(request: Request) -> JSONResponse:
             headers["Retry-After"] = str(decision.retry_after_seconds)
         return _error(denial.status, code, denial.message, headers)
 
+    # The row is written before the agent runs, so the next request's limit check counts
+    # this turn even while it is running, and even if it never finishes
+    try:
+        usage_id = await start_usage(
+            surface="booking", reserve_usd=BOOKING_RESERVE_USD, client_ip_hash=ip_hash
+        )
+    except Exception:
+        logger.exception("booking usage row could not be written")
+        return _error(502, "upstream_error", UPSTREAM_MESSAGE)
+
     messages = [*history, {"role": "user", "content": message}]
     try:
         if confirmation is None:
@@ -139,23 +163,15 @@ async def api_book(request: Request) -> JSONResponse:
             turn = await agent.confirm_turn(messages, confirmation, ip_hash)
     except Exception:
         logger.exception("booking agent failed")
-        await log_usage(
-            surface="booking",
-            outcome="error",
-            status=502,
-            client_ip_hash=ip_hash,
-            latency_ms=_elapsed_ms(started),
-        )
+        await finish_usage(usage_id, outcome="error", status=502, latency_ms=_elapsed_ms(started))
         return _error(502, "upstream_error", UPSTREAM_MESSAGE)
 
     latency_ms = _elapsed_ms(started)
-    # Awaited, not a background task: the next request's limit check counts this row.
-    # Tokens are the sum over every model call in the turn.
-    await log_usage(
-        surface="booking",
+    # Tokens are the sum over every model call in the turn
+    await finish_usage(
+        usage_id,
         outcome=turn.outcome,
         status=200,
-        client_ip_hash=ip_hash,
         model=turn.model,
         input_tokens=turn.input_tokens,
         output_tokens=turn.output_tokens,

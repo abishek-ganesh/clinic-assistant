@@ -70,7 +70,7 @@ async def metered[T](tool: str, request: Request | None, work: Callable[[], Awai
     try:
         ip = client_ip(request)
         ip_hash = hash_ip(ip)
-        decision = await authorize_demo(ip)
+        decision = await authorize_demo(ip, uses_model=False)
     except Exception:
         logger.exception("mcp access check failed")
         raise ToolError(UPSTREAM_MESSAGE) from None

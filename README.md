@@ -99,7 +99,7 @@ uv run python scripts/tokens.py class-code new     # a new code for the /token p
 uv run python scripts/tokens.py class-code close   # stop issuing tokens
 
 BOOTCAMP_TOKEN=sk-bootcamp-... uv run python scripts/student_smoke.py <base url>   # both surfaces
-uv run python scripts/access_checks.py <base url>   # bad token, rate limit, spend cap, revoke
+uv run python scripts/access_checks.py <base url>   # bad token, size limit, rate limit, spend cap, revoke
 ```
 
 ## Deploy

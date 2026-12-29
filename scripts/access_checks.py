@@ -3,9 +3,9 @@
 uv run python scripts/access_checks.py [BASE_URL]   (or BASE_URL env; default local server)
 
 Mints a throwaway token straight into the database, then checks: an unknown token is a 401,
-going over the per-minute limit is a 429, an exhausted budget is a 429 with the code
-insufficient_quota, and a revoked token is a 401. The server at BASE_URL must use the same
-Supabase project as the local .env.
+a prompt over the size limit is a 400, going over the per-minute limit is a 429, an
+exhausted budget is a 429 with the code insufficient_quota, and a revoked token is a 401.
+The server at BASE_URL must use the same Supabase project as the local .env.
 
 While the spend cap check runs (a second or two) the real cap is lowered, so every caller is
 denied. The cap is restored and the token revoked in a finally block, even on failure.
@@ -24,9 +24,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.access import mint_token  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.db import get_db  # noqa: E402
+from app.thresholds import MAX_PROMPT_BYTES  # noqa: E402
 
 LABEL = "access-checks (throwaway)"
-# Small on purpose: reaching the limit takes 3 real model calls instead of 20
+# Small on purpose: reaching the limit takes 3 requests instead of 20
 RPM_LIMIT = 3
 TINY_CAP_USD = 0.0001
 
@@ -38,21 +39,25 @@ def report(name: str, passed: bool, note: str = "") -> None:
     print(f"{'PASS' if passed else 'FAIL'}  {name}{f': {note}' if note else ''}")
 
 
-async def ask(client: openai.AsyncOpenAI) -> None:
+async def ask(client: openai.AsyncOpenAI, prompt: str = "Reply with the single word: ok") -> None:
     """One cheap request through the class endpoint."""
     await client.chat.completions.create(
         model=get_settings().model_alias,
-        messages=[{"role": "user", "content": "Reply with the single word: ok"}],
+        messages=[{"role": "user", "content": prompt}],
         max_tokens=16,
     )
 
 
 async def expect_error(
-    name: str, client: openai.AsyncOpenAI, error: type[openai.APIStatusError], code: str
+    name: str,
+    client: openai.AsyncOpenAI,
+    error: type[openai.APIStatusError],
+    code: str,
+    **ask_arguments,
 ) -> None:
     """Pass when one request raises exactly this openai error with this error code."""
     try:
-        await ask(client)
+        await ask(client, **ask_arguments)
     except error as exc:
         report(name, exc.code == code, f"{exc.status_code} {exc.code}")
     except Exception as exc:
@@ -102,13 +107,24 @@ async def main() -> int:
             "invalid_api_key",
         )
 
+        # Refused before any model is called, so it costs nothing. It still counts as one
+        # of this minute's requests, like every request that is not denied.
+        await expect_error(
+            "a prompt over the size limit is a 400",
+            client,
+            openai.BadRequestError,
+            "context_length_exceeded",
+            prompt="x" * (MAX_PROMPT_BYTES + 1),
+        )
+
+        allowed = RPM_LIMIT - 1
         try:
-            for _ in range(RPM_LIMIT):
+            for _ in range(allowed):
                 await ask(client)
         except Exception as exc:
-            report(f"{RPM_LIMIT} requests inside the limit succeed", False, repr(exc))
+            report(f"{allowed} more requests inside the limit succeed", False, repr(exc))
         else:
-            report(f"{RPM_LIMIT} requests inside the limit succeed", True)
+            report(f"{allowed} more requests inside the limit succeed", True)
         await expect_error(
             f"request {RPM_LIMIT + 1} inside a minute is a 429",
             client,

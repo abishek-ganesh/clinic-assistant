@@ -89,7 +89,7 @@ Each module has one job and a small surface. The data shapes are in `app/models.
 | `app/judge.py` | `judge(question) -> Judgments` | Jev over HTTP; Ollama fallback in development, labeled `calibrated=False` |
 | `app/generate.py` | `build_prompt(question, passages) -> Prompt`, `generate(question, passages) -> Generation`, `chat(request) -> ChatResult`, `chat_stream(request)` yielding text deltas then one `ChatResult`, `get_client()` | owns the one Anthropic client (and the Ollama fallback for generation). `app/agent.py` is the only other module that calls Anthropic, and it does so through `get_client()` |
 | `app/openai_compat.py` | `translate_request(body) -> ChatRequest` (raises `UnsupportedRequest`), `completion_body(...)`, `Stream` + `stream_chunk(...)`, `error_body(...)`, `models_body()` | pure functions, no network: OpenAI shapes in, Anthropic arguments out, and back |
-| `app/access.py` | `mint_token()`, `hash_token(token)`, `hash_ip(ip)`, `client_ip(request)`, `authorize(token) -> AccessDecision`, `authorize_demo(ip) -> AccessDecision`, `log_usage(...)`, `estimate_cost(model, input_tokens, output_tokens)`, `DENIALS` | `DENIALS` maps each denial reason to an HTTP status, an OpenAI error type and a message. `client_ip` reads the first hop of `x-forwarded-for`, which is the caller behind Vercel's proxy; every open surface uses it |
+| `app/access.py` | `mint_token()`, `hash_token(token)`, `hash_ip(ip)`, `client_ip(request)`, `authorize(token) -> AccessDecision`, `authorize_demo(ip, uses_model=True) -> AccessDecision`, `start_usage(...) -> id`, `finish_usage(id, ...)`, `log_usage(...)`, `estimate_cost(model, input_tokens, output_tokens)`, `DENIALS` | `DENIALS` maps each denial reason to an HTTP status, an OpenAI error type and a message. `client_ip` reads the first hop of `x-forwarded-for`, which is the caller behind Vercel's proxy; every open surface uses it |
 | `app/pipeline.py` | `gate(judgments, passages) -> reason or None`, `ask(question) -> AskResult` | judge and retrieve in parallel, gate, generate; `AskResult.body` is the `/api/ask` response |
 | `app/schedule.py` | `check_availability(visit_type=None, on_or_after=None, limit=5) -> list[Slot]`, `book(slot_id, ip_hash) -> Confirmation` (raises `BookingError` with `reason`), `parse_slot_id(slot_id)`, `VISIT_TYPES` | the only module that touches the schedule tables: two RPC calls and the slot id format |
 | `app/agent.py` | `run_turn(messages) -> Turn`, `confirm_turn(messages, confirmation, ip_hash) -> Turn`, `sign_confirmation(slot_id)`, `confirmation_allows(confirmation, slot_id)`, `confirm_message(slot_id)`, `DECLINE_MESSAGE`, `TOOLS`, `SYSTEM_PROMPT` | the tool loop; composes `generate.get_client()` and `schedule` the way `pipeline.py` composes the Ask modules |
@@ -123,11 +123,11 @@ Request: `{"question": "..."}` (1 to 500 characters). Response, always 200 when 
 - `decision_reason` is `null` when answered, otherwise `emergency`, `out_of_scope` (judgment below threshold), `low_relevance` (the reranker scored even the best passage under the floor), `not_in_handbook` (the generator said the passages don't answer it) or `refusal` (the generator declined).
 - `passages` is empty for `emergency` and present otherwise, so a decline still shows what retrieval found. They are in the reranker's order. `relevance` (0 to 1) is the reranker's score and the one the gate checks; `similarity` is the vector search score, kept so the page can show what the reranker changed.
 - `prompt` and `model` are `null` when nothing was generated. `answer.text` is always present: the generated answer or a fixed message written by code.
-- Errors use `{"error": {"code": "...", "message": "..."}}`: 422 `invalid_question`, 429 `rate_limited` or `spend_cap`, 503 `kill_switch`, 502 `upstream_error`.
+- Errors use `{"error": {"code": "...", "message": "..."}}`: 422 `invalid_question`, 429 `rate_limited` or `spend_cap` (the month's budget, or the open pages' own slice of it), 503 `kill_switch`, 502 `upstream_error`.
 
 ### Class endpoint
 
-`POST /v1/chat/completions` and `GET /v1/models` follow OpenAI's shapes so the `openai` package works unchanged. Sampling parameters the Claude API no longer accepts are dropped and reported in an `X-Ignored-Params` header and an `ignored_params` body field. Errors use OpenAI's error JSON: 401 for a bad or revoked token, 429 for rate limits and the spend cap (`insufficient_quota`), 503 for the kill switch, 400 for features not supported yet (`tools`, `n > 1`, images).
+`POST /v1/chat/completions` and `GET /v1/models` follow OpenAI's shapes so the `openai` package works unchanged. Sampling parameters the Claude API no longer accepts are dropped and reported in an `X-Ignored-Params` header and an `ignored_params` body field. Errors use OpenAI's error JSON: 401 for a bad or revoked token, 429 for rate limits, a token's daily spend allowance and the spend cap (`insufficient_quota`), 503 for the kill switch, 400 for features not supported yet (`tools`, `n > 1`, images) and for a prompt over 80,000 bytes or 200 turns (`context_length_exceeded`).
 
 The contract for `POST /api/book` is in "The booking agent" below.
 
@@ -204,7 +204,7 @@ Typing "I confirm" is just text and reaches the model like any other message. Th
 
 Tool arguments are model output, so they are validated like any other input. The loop has no side effects, so a failed model call is simply a 502 and nothing needs to be reported or undone.
 
-The numbers live in `app/thresholds.py`: `AGENT_MAX_MODEL_CALLS = 6`, `AVAILABILITY_MAX_SLOTS = 10`, `PROPOSAL_TTL_SECONDS = 600`, `MAX_BOOKING_MESSAGE_CHARS = 500`, `MAX_BOOKING_HISTORY = 30`, `MAX_BOOKING_TURN_CHARS = 2000`.
+The numbers live in `app/thresholds.py`: `AGENT_MAX_MODEL_CALLS = 6`, `AVAILABILITY_MAX_SLOTS = 10`, `PROPOSAL_TTL_SECONDS = 600`, `MAX_BOOKING_MESSAGE_CHARS = 500`, `MAX_BOOKING_HISTORY = 16`, `MAX_BOOKING_TURN_CHARS = 2000`, `BOOKING_RESERVE_USD = 0.015`.
 
 ### `POST /api/book`
 
@@ -443,10 +443,11 @@ Step 2   the student opens the link and presses "Show my token"
 | Booking agent | `app/agent.py`, `app/booking_routes.py` | The tool loop with the signed confirmation; `/book` and `/api/book` |
 | MCP server | `app/mcp_server.py` | Two read-only tools at `/mcp`, stateless |
 | Usage stats | `app/stats.py`, `app/stats_routes.py` | `/stats` and `/api/stats`: aggregates from one Postgres function |
+| Security headers | `app/security_headers.py` | A content security policy and four other headers on every response |
 | Pages | `app/static/` | Plain HTML, CSS and JavaScript: Ask (`index.html`), Book (`book.html`), Stats (`stats.html`), API token (`token.html`). They share `styles.css` (header, buttons, cards, the search box and the dark "Under the hood" sidebar); `hood.js` shows and hides that sidebar on Ask and Book; `learn.js` holds the small "i" course notes on every page (what a piece does, which unit covers it, what you'll learn); each page adds its own `.css` and `.js` |
 | Schema | `supabase/migrations/` | Tables, indexes, the functions below, row-level security |
 | Scripts | `scripts/` | `ingest.py`, `eval_retrieval.py`, `eval_answers.py`, `tokens.py`, `student_smoke.py`, `access_checks.py`, `check_migrations.sh` |
-| CI | `.github/workflows/ci.yml` | Lint and unit tests on every push and pull request; the answer eval on pushes to `main` |
+| CI | `.github/workflows/ci.yml` | Lint, unit tests and the migration and database safety checks on every push and pull request; the answer eval on pushes to `main` |
 | Guides | `docs/` | `mcp.md` (connect a client to the MCP server), `mcp-transcript-claude-code.md` (Claude Code using the live server), screenshots |
 
 ## Data model
@@ -457,7 +458,7 @@ Step 2   the student opens the link and presses "Show my token"
 | `student_tokens` | one row per student API token | only the sha256 hash is stored; the token is shown once when minted. `self_service` marks tokens requested on the `/token` page |
 | `usage_log` | one row per request on any surface | `surface` is `endpoint`, `demo`, `booking`, `mcp`, `eval` or `token`. Tokens, latency, status, outcome, ignored params, raw judgments, estimated cost |
 | `token_requests` | one row per emailed token link | the email, a hash of the link, when it expires and when it was used |
-| `app_settings` | key/value switches | `kill_switch`, `spend_cap_usd` (monthly), `demo_rpm_per_ip`, `booking_max_per_ip_per_day` (5), `class_code_hash` (null closes token sign-ups) |
+| `app_settings` | key/value switches | `kill_switch`, `spend_cap_usd` (monthly, 10), `open_spend_cap_usd` (the open pages' slice of it, 2), `token_daily_spend_usd` (one token's allowance for a day, 0.25), `demo_rpm_per_ip`, `booking_max_per_ip_per_day` (5), `class_code_hash` (null closes token sign-ups) |
 | `providers` | three fictional providers: Dr. Patel and Dr. Lee (Main Street), Dr. Kim (Riverside) | |
 | `provider_blocks` | the weekly schedule: provider, weekday, visit type, start, end, slot length | blocks never overlap for a provider, so slots cannot overlap |
 | `clinic_closures` | holiday closures and early closes from the handbook | listed through November 2027; add rows to extend |
@@ -474,11 +475,13 @@ What each surface writes to `usage_log`:
 | `token` | link request or link redeemed (the reason is in `detail`) | `link_sent`, `issued`, `refused`, `denied`, `error` |
 | `eval` | eval question | the pipeline's decision, or `error` |
 
+A request that calls the paid model writes its row first, with the outcome `started` and a reserved cost, and fills in the real outcome and cost when it ends (see "Why limits live in the database"). A row that still says `started` is a request that never finished: a timeout, or a stream the client dropped.
+
 Nine Postgres functions do the heavy lifting next to the data (the last two, `start_token_request` and `redeem_token_request`, are described under "Self-service class tokens"):
 
 - **`match_chunks(query_embedding, match_count)`** returns the nearest passages with cosine similarity (1 means same direction, 0 means unrelated). An HNSW index backs it.
-- **`authorize_request(token_hash)`** allows or denies a class-endpoint request in one round trip, cheapest checks first: kill switch, unknown token, revoked token, monthly spend cap, per-minute limit, per-day limit. Days and months follow class time (Eastern).
-- **`authorize_demo_request(ip_hash)`** does the same for the open surfaces, per visitor instead of per token: kill switch, monthly spend cap, then requests in the last minute from that address. The count covers every row with that address, so one visitor gets one allowance (`demo_rpm_per_ip`, 10 a minute) across the Ask page, the booking agent and the MCP server (D35).
+- **`authorize_request(token_hash)`** allows or denies a class-endpoint request in one round trip, cheapest checks first: kill switch, unknown token, revoked token, monthly spend cap, per-minute limit, per-day limit, then the token's spend so far today against `token_daily_spend_usd`. Days and months follow class time (Eastern).
+- **`authorize_demo_request(ip_hash)`** does the same for the open surfaces, per visitor instead of per token: kill switch, monthly spend cap, requests in the last minute from that address, then what the demo and the booking agent have spent this month against `open_spend_cap_usd`. That last check is last on purpose: the token page and the MCP tools call no paid model, so `authorize_demo(ip, uses_model=False)` lets them through when it is the only thing that failed. The count covers every row with that address, so one visitor gets one allowance (`demo_rpm_per_ip`, 10 a minute) across the Ask page, the booking agent and the MCP server (D35).
 - **`schedule_slots(p_from, p_to)`** returns every slot the clinic offers between two dates, booked or not: the weekly blocks cut into slots, minus closures. It runs in `America/New_York`, so dates, weekdays and clock times mean clinic time wherever the server is.
 - **`available_slots(p_visit_type, p_from, p_limit)`** is `schedule_slots` from tomorrow through 14 days ahead, minus rows in `appointments`, soonest first, at most 20.
 - **`book_slot(p_provider, p_starts_local, p_ip_hash)`** checks the slot against `schedule_slots`, checks the per-visitor daily limit, then inserts. It returns `{"booked": true, confirmation_code, slot_id, visit_type, display}` or `{"booked": false, "reason": "invalid_slot" | "slot_taken" | "booking_limit"}`. The same visitor booking the same slot again gets the first booking back, so a retry is safe.
@@ -488,7 +491,11 @@ Nine Postgres functions do the heavy lifting next to the data (the last two, `st
 
 A serverless function keeps no memory between requests; two requests a second apart may run on different machines. The in-memory counter you would write on a laptop silently fails here. So limits are counted from `usage_log` inside Postgres. At class scale that is cheap, and every decision is auditable after the fact.
 
-Two deliberate details: denied requests are logged but don't count toward limits, so retrying doesn't extend a lockout; and the check-then-log sequence is not atomic, so two simultaneous requests at the limit can both pass. Both are acceptable at class scale and worth discussing in Stage 4.
+Two deliberate details: denied requests are logged but don't count toward limits, so retrying doesn't extend a lockout; and the check-then-log sequence is not atomic, so requests sent in the same few milliseconds can all pass. Both are acceptable at class scale and worth discussing in Stage 4.
+
+A request that will call the paid model is counted before the call, not after. `start_usage` writes its row with the outcome `started` and a reserve: about the most the request can cost. For the class endpoint that is the prompt's size in bytes priced as input tokens plus `max_tokens` priced as output; the demo and the booking agent use fixed amounts from `app/thresholds.py`. `finish_usage` then replaces the reserve with the real cost, once that is known. Counting after the call missed exactly the requests that are hardest to see: one that ran into the 60 second function limit, a stream the client dropped, and everything sent while an earlier request was still running. Those now count at their reserve, and so does a request that fails part way, so the log can overstate spend but not miss it. If the row cannot be written the request is refused.
+
+Three budgets are summed from the same rows. The month's cap (`spend_cap_usd`) covers everything. The open pages that call the model have their own slice of it (`open_spend_cap_usd`), so a stranger on the booking page can use up that slice and nothing more. Each class token has a daily allowance (`token_daily_spend_usd`), so one token cannot spend the month for the class. The app's count is an estimate: the hard stop is a spend limit on the provider's side.
 
 One consequence to keep in mind: a limit that counts log rows is only as good as the log write. If a surface's rows cannot be written, that surface is not rate limited (see "What broke" in DECISIONS for the time this happened).
 
@@ -496,7 +503,9 @@ One consequence to keep in mind: a limit that counts log rows is only as good as
 
 - The FastAPI server is the only thing that talks to Supabase, using the secret key. Row-level security is on with no policies, the `anon` and `authenticated` roles have no table grants, and only `service_role` can execute the functions. The schedule tables and the new functions follow the same rule. The publishable key is never used.
 - No provider key ever reaches a browser or a student. Students get their own revocable token for the class endpoint.
-- The open surfaces (Ask page, booking agent, MCP server) need no sign-in. Each request passes the same check (kill switch, monthly spend cap, one shared per-visitor limit) and writes a `usage_log` row.
+- The open surfaces (Ask page, booking agent, MCP server) need no sign-in. Each request passes the same check (kill switch, monthly spend cap, one shared per-visitor limit, and for the two that call the model their own slice of the budget) and writes a `usage_log` row.
+- New tables and sequences start out closed to the client roles (migration `20261229221000_closed_by_default.sql`). `supabase/tests/checks_safety.sql` runs in CI and fails when any table in `public` has row-level security off, or when a client role can reach any table, sequence or function.
+- Every response carries a content security policy (own scripts and styles plus Google Fonts, nothing inline), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Permissions-Policy`, added by `app/security_headers.py`. FastAPI's `/docs`, `/redoc` and `/openapi.json` are on in development and off in production.
 - That limit is per IP address, but addresses are never stored. The log holds a keyed hash (HMAC) of each one: there are few enough IPv4 addresses that a plain hash could be reversed by hashing them all.
 - Student tokens are hashed with sha256. A fast hash is fine for a long random token; passwords need a slow hash because humans choose them.
 - **Booking.** Everything the browser sends back is untrusted. The one thing that authorizes a booking is the signed confirmation, `HMAC-SHA256(key, "<slot_id>|<expires_at>")`, compared with `hmac.compare_digest`. The key is derived from the Supabase secret with its own label, the way `hash_ip` derives its key, so one secret has one use per key. A confirmation can be replayed until it expires; that is safe because the database, not the token, prevents the second booking.

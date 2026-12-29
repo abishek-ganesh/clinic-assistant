@@ -24,7 +24,8 @@ def wired(monkeypatch, use_settings):
     use_settings(supabase_secret_key="sb_secret_test", public_base_url="https://clinic.test/")
     state = {"decision": AccessDecision(allowed=True), "logged": [], "sent": [], "started": []}
 
-    async def fake_authorize_demo(_ip):
+    async def fake_authorize_demo(_ip, uses_model=True):
+        assert not uses_model, "the token page calls no paid model"
         return state["decision"]
 
     async def fake_log_usage(**row):
@@ -122,7 +123,7 @@ def test_rate_limit_is_429_with_retry_after(wired):
 
 
 def test_fails_closed_when_the_limit_check_breaks(wired, monkeypatch):
-    async def broken(_ip):
+    async def broken(_ip, uses_model=True):
         raise RuntimeError("database down")
 
     monkeypatch.setattr(token_routes, "authorize_demo", broken)

@@ -1,7 +1,8 @@
 """FastAPI entry point. Vercel's FastAPI preset finds the `app` object in this file.
 
-Routes only: each one checks access, calls one function that does the work, logs usage,
-and shapes the response. The work itself lives in the modules this file imports.
+Routes only: each one checks access, writes its usage row, calls one function that does the
+work, fills in what it cost, and shapes the response. The work itself lives in the modules
+this file imports.
 """
 
 import json
@@ -15,7 +16,17 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import db, pipeline
-from app.access import DENIALS, authorize, authorize_demo, client_ip, hash_ip, log_usage
+from app.access import (
+    DENIALS,
+    authorize,
+    authorize_demo,
+    client_ip,
+    estimate_cost,
+    finish_usage,
+    hash_ip,
+    log_usage,
+    start_usage,
+)
 from app.booking_routes import router as booking_router
 from app.config import get_settings
 from app.generate import chat, chat_stream
@@ -31,18 +42,36 @@ from app.openai_compat import (
     stream_chunk,
     translate_request,
 )
+from app.security_headers import SecurityHeaders
 from app.stats_routes import router as stats_router
-from app.thresholds import MAX_QUESTION_CHARS
+from app.thresholds import ASK_RESERVE_USD, MAX_QUESTION_CHARS
 from app.token_routes import router as token_router
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
 
 # The demo page reports denials in its own short codes; the class endpoint uses OpenAI's.
-DEMO_CODES = {"rate_limit_minute": "rate_limited", "spend_cap": "spend_cap"}
+DEMO_CODES = {
+    "rate_limit_minute": "rate_limited",
+    "spend_cap": "spend_cap",
+    "open_spend_cap": "spend_cap",
+}
 UPSTREAM_MESSAGE = "A model provider failed to respond. Try again in a moment."
 
-app = FastAPI(title="Family Clinic Assistant")
+
+def docs_pages(is_production: bool) -> dict:
+    """FastAPI arguments for its interactive pages: /docs, /redoc and /openapi.json.
+
+    On while developing. Off in production, where they hand any visitor a list of every
+    route and its parameters.
+    """
+    if is_production:
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {}
+
+
+app = FastAPI(title="Family Clinic Assistant", **docs_pages(get_settings().is_production))
+app.add_middleware(SecurityHeaders)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.include_router(booking_router)  # GET /book, POST /api/book
 app.include_router(stats_router)  # GET /stats, GET /api/stats
@@ -142,25 +171,27 @@ async def api_ask(request: Request) -> JSONResponse:
         code = DEMO_CODES.get(decision.reason, decision.reason)
         return _demo_error(denial.status, code, denial.message, _retry_headers(decision))
 
+    # The row is written before the model is called, so the next request's limit check
+    # counts this one even while it is running, and even if it never finishes
+    try:
+        usage_id = await start_usage(
+            surface="demo", reserve_usd=ASK_RESERVE_USD, client_ip_hash=ip_hash
+        )
+    except Exception:
+        logger.exception("demo usage row could not be written")
+        return _demo_error(502, "upstream_error", UPSTREAM_MESSAGE)
+
     try:
         result = await pipeline.ask(question)
     except Exception:
         logger.exception("pipeline failed")
-        await log_usage(
-            surface="demo",
-            outcome="error",
-            status=502,
-            client_ip_hash=ip_hash,
-            latency_ms=_elapsed_ms(started),
-        )
+        await finish_usage(usage_id, outcome="error", status=502, latency_ms=_elapsed_ms(started))
         return _demo_error(502, "upstream_error", UPSTREAM_MESSAGE)
 
-    # Awaited, not a background task: the next request's limit check counts this row
-    await log_usage(
-        surface="demo",
+    await finish_usage(
+        usage_id,
         outcome=result.body["decision"],
         status=200,
-        client_ip_hash=ip_hash,
         model=result.model,
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
@@ -181,14 +212,13 @@ def _bearer_token(request: Request) -> str | None:
     return token.strip() if scheme.lower() == "bearer" else None
 
 
-async def _log_chat(
-    token_id: str | None, request: ChatRequest, result: ChatResult, started: float
+async def _finish_chat(
+    usage_id: int, request: ChatRequest, result: ChatResult, started: float
 ) -> None:
-    await log_usage(
-        surface="endpoint",
+    await finish_usage(
+        usage_id,
         outcome="answered",
         status=200,
-        token_id=token_id,
         model=result.model,
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
@@ -197,28 +227,24 @@ async def _log_chat(
     )
 
 
-async def _sse(
-    token_id: str | None, chat_request: ChatRequest, started: float
-) -> AsyncIterator[str]:
-    """OpenAI-format server-sent events for one streamed completion."""
+async def _sse(usage_id: int, chat_request: ChatRequest, started: float) -> AsyncIterator[str]:
+    """OpenAI-format server-sent events for one streamed completion.
+
+    If the client drops the connection the stream is cancelled here and the usage row is
+    never finished, so it keeps its reserve: Anthropic bills what it had generated so far.
+    """
     stream = Stream(chat_request)
     try:
         yield stream_chunk(stream)
         async for item in chat_stream(chat_request):
             if isinstance(item, ChatResult):
-                # Log before the final chunks so the row exists when the client sees [DONE]
-                await _log_chat(token_id, chat_request, item, started)
+                # Before the final chunks, so the row is complete when the client sees [DONE]
+                await _finish_chat(usage_id, chat_request, item, started)
             yield stream_chunk(stream, item)
     except Exception:
         # The 200 status line has already been sent, so the error travels as an event
         logger.exception("streamed completion failed")
-        await log_usage(
-            surface="endpoint",
-            outcome="error",
-            status=502,
-            token_id=token_id,
-            latency_ms=_elapsed_ms(started),
-        )
+        await finish_usage(usage_id, outcome="error", status=502, latency_ms=_elapsed_ms(started))
         yield f"data: {json.dumps(error_body(UPSTREAM_MESSAGE, 'api_error', 'upstream_error'))}\n\n"
         yield STREAM_DONE
 
@@ -268,13 +294,24 @@ async def v1_chat_completions(request: Request):
             error.status,
         )
 
+    # Written before the model is called and holding the most this request can cost: the
+    # prompt's size in bytes is a ceiling on its input tokens, max_tokens on its output
+    reserve = estimate_cost(chat_request.model, chat_request.prompt_bytes, chat_request.max_tokens)
+    try:
+        usage_id = await start_usage(
+            surface="endpoint", reserve_usd=reserve, token_id=decision.token_id
+        )
+    except Exception:
+        logger.exception("endpoint usage row could not be written")
+        return JSONResponse(error_body(UPSTREAM_MESSAGE, "api_error", "upstream_error"), 502)
+
     headers = {}
     if chat_request.ignored_params:
         headers["X-Ignored-Params"] = ", ".join(chat_request.ignored_params)
 
     if chat_request.stream:
         return StreamingResponse(
-            _sse(decision.token_id, chat_request, started),
+            _sse(usage_id, chat_request, started),
             media_type="text/event-stream",
             headers={**headers, "Cache-Control": "no-cache"},
         )
@@ -283,14 +320,8 @@ async def v1_chat_completions(request: Request):
         result = await chat(chat_request)
     except Exception:
         logger.exception("completion failed")
-        await log_usage(
-            surface="endpoint",
-            outcome="error",
-            status=502,
-            token_id=decision.token_id,
-            latency_ms=_elapsed_ms(started),
-        )
+        await finish_usage(usage_id, outcome="error", status=502, latency_ms=_elapsed_ms(started))
         return JSONResponse(error_body(UPSTREAM_MESSAGE, "api_error", "upstream_error"), 502)
 
-    await _log_chat(decision.token_id, chat_request, result, started)
+    await _finish_chat(usage_id, chat_request, result, started)
     return JSONResponse(completion_body(result, chat_request), headers=headers)

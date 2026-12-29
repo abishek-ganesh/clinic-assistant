@@ -8,7 +8,15 @@ from datetime import UTC, datetime
 import pytest
 from postgrest.exceptions import APIError
 
-from app.access import authorize, authorize_demo, hash_ip, log_usage, mint_token
+from app.access import (
+    authorize,
+    authorize_demo,
+    finish_usage,
+    hash_ip,
+    log_usage,
+    mint_token,
+    start_usage,
+)
 from app.config import get_settings
 from app.db import get_db
 
@@ -91,6 +99,50 @@ async def test_usage_rows_are_written_and_count_toward_the_limit(stored_token):
     decision = await authorize(token)
     assert decision.reason == "rate_limit_minute"
     assert decision.retry_after_seconds == 60
+
+
+async def test_a_started_row_holds_its_reserve_until_it_is_finished(stored_token):
+    token, token_id = stored_token
+    db = await get_db()
+
+    async def stored(usage_id: int) -> dict:
+        return (await db.table("usage_log").select("*").eq("id", usage_id).execute()).data[0]
+
+    usage_id = await start_usage(surface="endpoint", reserve_usd=0.004, token_id=token_id)
+    row = await stored(usage_id)
+    assert row["outcome"] == "started" and row["token_id"] == token_id
+    assert float(row["estimated_cost_usd"]) == pytest.approx(0.004)
+
+    await finish_usage(
+        usage_id,
+        outcome="answered",
+        status=200,
+        model=get_settings().generation_model,
+        input_tokens=1200,
+        output_tokens=300,
+        latency_ms=840,
+    )
+    row = await stored(usage_id)
+    assert (row["outcome"], row["status"], row["token_id"]) == ("answered", 200, token_id)
+    assert float(row["estimated_cost_usd"]) == pytest.approx(0.00027)
+
+
+async def test_a_token_over_its_daily_spend_allowance_is_denied(stored_token):
+    token, token_id = stored_token
+    setting = (
+        await (await get_db())
+        .table("app_settings")
+        .select("value")
+        .eq("key", "token_daily_spend_usd")
+        .execute()
+    )
+    if not setting.data:
+        pytest.skip("token_daily_spend_usd is not in the live schema yet: apply the migration")
+
+    # A request still running counts at its reserve, here more than a whole day's allowance
+    await start_usage(surface="endpoint", reserve_usd=setting.data[0]["value"], token_id=token_id)
+    decision = await authorize(token)
+    assert decision.reason == "spend_limit_day" and decision.token_id == token_id
 
 
 async def test_revoked_token_is_denied(stored_token):

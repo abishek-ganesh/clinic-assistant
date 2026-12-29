@@ -11,10 +11,12 @@ from app.access import (
     authorize,
     authorize_demo,
     estimate_cost,
+    finish_usage,
     hash_ip,
     hash_token,
     log_usage,
     mint_token,
+    start_usage,
 )
 from app.models import AccessDecision
 
@@ -32,13 +34,30 @@ class FakeQuery:
         return self
 
 
+class FakeUpdate(FakeQuery):
+    """An update waiting for its filter: eq() records which row it is for."""
+
+    def __init__(self, db: "FakeDb", fields: dict):
+        super().__init__(error=db.error)
+        self.db = db
+        self.fields = fields
+
+    def eq(self, column: str, value) -> "FakeUpdate":
+        self.db.updates.append(({column: value}, self.fields))
+        return self
+
+
 class FakeTable:
     def __init__(self, db: "FakeDb"):
         self.db = db
 
     def insert(self, row: dict) -> FakeQuery:
         self.db.inserts.append(row)
-        return FakeQuery(error=self.db.error)
+        # Like PostgREST, hand back the stored row with the id the database gave it
+        return FakeQuery(data=[{**row, "id": 41}], error=self.db.error)
+
+    def update(self, fields: dict) -> FakeUpdate:
+        return FakeUpdate(self.db, fields)
 
 
 class FakeDb:
@@ -49,6 +68,7 @@ class FakeDb:
         self.error = error
         self.rpc_calls: list[tuple[str, dict]] = []
         self.inserts: list[dict] = []
+        self.updates: list[tuple[dict, dict]] = []
 
     def rpc(self, name: str, params: dict) -> FakeQuery:
         self.rpc_calls.append((name, params))
@@ -140,7 +160,9 @@ def test_denials_use_openai_statuses_and_codes():
     assert DENIALS["revoked"][:3] == (401, "invalid_request_error", "invalid_api_key")
     assert DENIALS["rate_limit_minute"][:3] == (429, "rate_limit_error", "rate_limit_exceeded")
     assert DENIALS["rate_limit_day"][:3] == (429, "rate_limit_error", "rate_limit_exceeded")
+    assert DENIALS["spend_limit_day"][:3] == (429, "rate_limit_error", "rate_limit_exceeded")
     assert DENIALS["spend_cap"][:3] == (429, "insufficient_quota", "insufficient_quota")
+    assert DENIALS["open_spend_cap"][:3] == (429, "insufficient_quota", "insufficient_quota")
     assert DENIALS["kill_switch"].status == 503
     assert all(denial.message for denial in DENIALS.values())
 
@@ -196,6 +218,99 @@ async def test_authorize_demo_sends_the_hashed_ip(fake_db, use_settings):
     decision = await authorize_demo("203.0.113.7")
     assert decision.allowed
     assert db.rpc_calls == [("authorize_demo_request", {"p_ip_hash": hash_ip("203.0.113.7")})]
+
+
+@pytest.mark.parametrize("uses_model", [True, False])
+async def test_authorize_demo_passes_the_rate_limit_through(fake_db, use_settings, uses_model):
+    use_settings(supabase_secret_key="secret-one")
+    fake_db(rpc_data={"allowed": False, "reason": "rate_limit_minute", "retry_after_seconds": 60})
+    decision = await authorize_demo("203.0.113.7", uses_model=uses_model)
+    assert not decision.allowed and decision.reason == "rate_limit_minute"
+
+
+async def test_authorize_demo_stops_a_page_that_uses_the_model_at_the_open_slice(
+    fake_db, use_settings
+):
+    use_settings(supabase_secret_key="secret-one")
+    fake_db(rpc_data={"allowed": False, "reason": "open_spend_cap", "remaining_minute": 4})
+    decision = await authorize_demo("203.0.113.7")
+    assert not decision.allowed and decision.reason == "open_spend_cap"
+
+
+async def test_authorize_demo_lets_a_page_that_spends_nothing_past_the_open_slice(
+    fake_db, use_settings
+):
+    use_settings(supabase_secret_key="secret-one")
+    fake_db(rpc_data={"allowed": False, "reason": "open_spend_cap", "remaining_minute": 4})
+    decision = await authorize_demo("203.0.113.7", uses_model=False)
+    assert decision.allowed and decision.reason is None
+
+
+async def test_start_usage_writes_the_row_first_and_returns_its_id(fake_db):
+    db = fake_db()
+    usage_id = await start_usage(
+        surface="endpoint", reserve_usd=0.0042, token_id="7d0f2a3e-0000-4000-8000-000000000001"
+    )
+    assert usage_id == 41
+    [row] = db.inserts
+    assert row == {
+        "surface": "endpoint",
+        "outcome": "started",
+        "token_id": "7d0f2a3e-0000-4000-8000-000000000001",
+        "client_ip_hash": None,
+        "estimated_cost_usd": 0.0042,
+    }
+
+
+async def test_start_usage_raises_when_the_row_cannot_be_written(fake_db):
+    fake_db(error=RuntimeError("database is down"))
+    with pytest.raises(RuntimeError, match="database is down"):
+        await start_usage(surface="demo", reserve_usd=0.001, client_ip_hash="abc")
+
+
+async def test_finish_usage_replaces_the_reserve_with_the_real_cost(fake_db):
+    db = fake_db()
+    await finish_usage(
+        41,
+        outcome="answered",
+        status=200,
+        model="claude-haiku-5-5",
+        input_tokens=1200,
+        output_tokens=300,
+        latency_ms=840,
+        ignored_params=["temperature"],
+    )
+    assert db.inserts == []
+    [(where, fields)] = db.updates
+    assert where == {"id": 41}
+    assert fields["estimated_cost_usd"] == pytest.approx(0.00027)
+    assert fields["outcome"] == "answered" and fields["status"] == 200
+    assert fields["latency_ms"] == 840 and fields["ignored_params"] == ["temperature"]
+    # Who made the request was written by start_usage and must not be overwritten
+    assert not {"surface", "token_id", "client_ip_hash"} & set(fields)
+
+
+async def test_finish_usage_keeps_the_reserve_when_nothing_says_what_was_used(fake_db):
+    db = fake_db()
+    await finish_usage(41, outcome="error", status=502, latency_ms=30)
+    [(_, fields)] = db.updates
+    assert fields["outcome"] == "error" and fields["status"] == 502
+    assert "estimated_cost_usd" not in fields, "a failed request may still have been billed"
+
+
+async def test_finish_usage_costs_nothing_when_the_request_is_known_to_have_used_nothing(fake_db):
+    db = fake_db()
+    # A declined question or a booking made by code: it finished, and no model ran
+    await finish_usage(41, outcome="declined", status=200, input_tokens=0, output_tokens=0)
+    [(_, fields)] = db.updates
+    assert fields["estimated_cost_usd"] == 0
+
+
+async def test_finish_usage_swallows_a_database_failure(fake_db, caplog):
+    fake_db(error=RuntimeError("database is down"))
+    with caplog.at_level(logging.ERROR, logger="app.access"):
+        await finish_usage(41, outcome="answered", status=200)
+    assert "usage_log update failed" in caplog.text
 
 
 async def test_log_usage_writes_one_row_with_the_cost(fake_db):
