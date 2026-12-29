@@ -1,5 +1,5 @@
-# Two jobs. `test` runs everywhere and needs no secrets. `eval` asks the real models ten
-# questions, so it holds the provider keys and runs only for pushes to main.
+# Three jobs. `test` and `migrations` run everywhere and need no secrets. `eval` asks the real
+# models ten questions, so it holds the provider keys and runs only for pushes to main.
 name: CI
 
 on:
@@ -35,6 +35,21 @@ jobs:
       - run: uv run ruff format --check .
       # Unit tests fake every provider: no keys, no network
       - run: uv run pytest
+
+  migrations:
+    name: Migrations and database safety checks
+    runs-on: ubuntu-24.04  # pinned: ubuntu-latest moves to 26 mid-course
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The script talks to its throwaway database with psql
+      - run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+      # Applies every migration to an empty Postgres in Docker, then runs supabase/tests:
+      # each function's outcomes, and checks_safety.sql, which fails when any table has row
+      # level security off or anything in public is reachable by a client role
+      - run: scripts/check_migrations.sh
 
   eval:
     name: Answer-quality eval

@@ -338,6 +338,49 @@ Three thin slices built on Nov 11, 2026, one per later stage of the course: a bo
 - **Scope:** 13 notes. Ask: answering from a document, the judgment scores, retrieval and reranking, the prompt, the emergency message. Book: the agent, Confirm, the tools (and MCP). Stats: observability, cost, decline rate. API token: the first model call, the limits. Unit numbers follow the cohort's Canvas (Agents are Unit 4, MCP is Unit 5).
 - **Teaching angle:** copy is data. Keeping every sentence in one place, away from the markup and the behavior, is what makes it cheap to keep true as the course changes.
 
+## Security check (Dec 29, 2026)
+
+A read-only check of the code, the live database and the deployed site found no way for an outsider to read or change data. What it found was about money: one caller could use up the budget for everyone, and the app's own count of what it had spent could run low.
+
+### D72. The open pages get their own slice of the monthly budget
+- **Context:** the $10 monthly cap was one pool. The booking page needs no sign-in, one address may send 10 turns a minute, and a turn can make 6 model calls that each resend the history. One visitor could spend the month in an afternoon, and then the class endpoint answered "class budget used up".
+- **Considered:** a CAPTCHA on the open pages (friction on a demo, and a new provider); a lower per-address rate (a few addresses get around it); a separate Anthropic key for the open pages (the right hard stop, but it lives in a console, not in the code students read).
+- **Why a slice:** `open_spend_cap_usd` (2 of the 10) is one more sum over `usage_log`, checked by `authorize_demo_request`. When it is gone the demo and the booking agent stop with `open_spend_cap` and the class endpoint carries on. The history limit also drops from 30 turns to 16, since history is what makes a turn expensive.
+- **Why the check is last, and stays in one function:** the token page and the MCP tools go through the same function and call no paid model, so the slice running out must not stop a student getting a token. The database checks the slice after every other limit, so the app can treat `open_spend_cap` as "everything else passed" for those two (`authorize_demo(ip, uses_model=False)`). A new function argument would have been tidier, but then the code and the migration would each break without the other. This way either can ship first.
+- **Teaching angle:** a shared budget needs a bulkhead. Decide who is allowed to starve whom, then make that true in code.
+
+### D73. Each token gets a daily spend allowance, and a prompt has a size limit
+- **Context:** a token's limits counted requests (20 a minute, 300 a day), not money, and a request could carry a prompt of any size. 300 requests of 100,000 tokens is about $3 a day from one token, against a $10 month for the class.
+- **Considered:** lower request counts (they punish normal use and still do not bound cost); counting tokens with the provider's token-counting call before every request (exact, but one more network call on the path of every request).
+- **Why a daily allowance:** `token_daily_spend_usd` (0.25) is checked in `authorize_request` with the rows it already reads. It is far above what any student has used in a day and far below what hurts the class. Denial reason `spend_limit_day`, a 429 that says when it resets.
+- **Why the size limit is in bytes:** `MAX_PROMPT_BYTES = 80_000` needs no tokenizer and no network call. English runs about four bytes a token, so it is about 20,000 tokens, and no text packs much more than one token into a byte, so every accepted prompt stays under 100,000 tokens. That matters because Haiku 5.5 costs five times as much above 100,000 tokens and the price table assumes the lower rate. Over the limit is a 400 `context_length_exceeded`, the code the `openai` package already knows. Each turn also costs a few tokens that bytes cannot see, so a request may hold at most 200 turns (`MAX_PROMPT_TURNS`).
+- **Teaching angle:** limit the thing you pay for. Requests are a proxy for cost only while every request costs about the same.
+
+### D74. The usage row is written before the model call and holds a reserve (changes D31)
+- **Context:** the row was written after the model answered. A request that hit the 60 second function limit, a stream the client dropped, and every request sent while another was still running were all missing when the next request's limits were checked. Anthropic bills all three.
+- **Considered:** leaving it and relying on the provider's spend limit alone (that limit is the real hard stop, but it covers every app on the account and says nothing per student); moving the insert into the authorize function behind a lock (exact even for a burst sent in the same instant, but it changes what the function returns, so the migration and the code could not ship separately).
+- **Why two writes:** `start_usage` inserts the row as `started` with a reserve, about the most the request can cost; `finish_usage` updates it with the outcome and the real cost. The reserve is replaced only when the real usage is known. A request that never finishes keeps it, and so does one that fails part way, because the provider may have billed some of it: the log can overstate spend but not miss it. The price of that is a provider outage showing up as spend that was never billed, which at these amounts is the cheaper mistake. If the first write fails the request is refused, the same rule D31 set for the limit check.
+- **What is still open:** check and insert are two round trips a few milliseconds apart, so a burst sent in the same instant can still pass together. The window used to be the length of a model call. The provider's own rate limit and a spend limit on the key's workspace bound what a burst can cost.
+- **Teaching angle:** count before you spend. A meter that is read after the fact misses exactly the failures you most need to see.
+
+### D75. New tables start closed, and CI checks the whole schema
+- **Context:** Supabase's default privileges hand every new table in `public` to `anon` and `authenticated`. Every migration so far took those grants back by hand. That works until one forgets, and the publishable key that reaches those roles is not a secret.
+- **Why both a default and a check:** migration `20261229221000_closed_by_default.sql` turns the default off for tables and sequences, and takes back the grants on the sequences behind the existing identity columns, which the earlier migrations had left. Functions cannot be closed the same way (Postgres lets PUBLIC execute a new function, and that cannot be changed for one schema), so `supabase/tests/checks_safety.sql` looks at the result instead: it fails when a table has row-level security off or a client role can reach any table, sequence or function. `scripts/check_migrations.sh` already ran every check file; CI now runs the script on every push.
+- **Teaching angle:** safe by default plus a test that fails loudly. A rule people must remember will one day be forgotten.
+
+### D76. Security headers from one small middleware; API docs pages off in production
+- **Context:** the site sent no content security policy and no `X-Frame-Options` or `X-Content-Type-Options`, and FastAPI's `/docs` and `/openapi.json` were public.
+- **Considered:** headers in `vercel.json` (no code, but they exist only on Vercel, so no test or local run can see them); FastAPI's `@app.middleware("http")` (it wraps the response body, which is a risk for the streamed completions).
+- **Why a plain ASGI middleware:** `app/security_headers.py` touches only the message that starts a response, so streams pass through chunk by chunk, and the tests can assert on every header. The pages already loaded no inline script or style, so the policy needs no `unsafe-inline`; a test reads each page and fails if one starts loading from a site the policy does not name. The docs pages stay on in development and are off when `APP_ENV` is `production`.
+- **Also here:** `opentelemetry-api` moves to 1.45.2 for one advisory, and `.github/dependabot.yml` opens one grouped pull request a week for Python packages and one for Actions.
+- **Teaching angle:** a header nobody tests is a header that quietly disappears.
+
+### D77. Only `main` and `preview/*` branches deploy
+- **Context:** Vercel builds a preview for every pushed branch by default. The Hobby plan allows 100 deployments a day across the whole account, and D76 adds a robot that opens pull requests every week.
+- **Considered:** leave the default (a preview link on every pull request, paid for from the shared allowance, and a preview without `APP_ENV=production` answers MCP with a 421, see D51); Vercel's Ignored Build Step (a build it cancels still counts).
+- **Chose:** `git.deploymentEnabled` in `vercel.json`: every branch off, `main` and `preview/**` on. Vercel reads it from the pushed commit. A pull request is checked by CI instead, and pushing a branch named `preview/<anything>` makes a preview on purpose.
+- **Watch for:** renaming the default branch without changing this file stops production deploys.
+
 ## What broke and how we fixed it
 
 ### Phase 0
@@ -372,3 +415,8 @@ Three thin slices built on Nov 11, 2026, one per later stage of the course: a bo
 
 ### Hosting
 - **The local stack could not start beside another project's.** `supabase start` uses ports 54321 to 54329 by default, and another repo's local stack already held them. Fix: this project's local ports are now 54380 to 54389 (`supabase/config.toml`). Lesson: every repo's local stack on one machine needs its own port range, the same reason `scripts/check_migrations.sh` takes `CHECK_PORT`.
+
+### Security check
+- **Nothing broke in production.** These were found by reading the code and querying the live database read-only (Dec 29, 2026), then fixed before anyone hit them: one shared budget that a single visitor or token could use up (D72, D73), spend counted only after a request finished (D74), default privileges that would have opened a new table to the client roles (D75), and missing security headers (D76).
+- **A check that could not fail.** The first version of `checks_safety.sql` asserted that a new sequence starts closed, and passed, because the stand-in for Supabase in `supabase/tests/supabase_shim.sql` never granted sequences by default the way the real one does. An independent review of the change caught it. With the shim corrected the check failed for real: nothing in the earlier migrations took back the grants on the sequences behind the identity columns. Fix: the shim grants what Supabase grants, and migration 10 revokes the existing sequences too. Lesson: see a check fail before trusting it to pass.
+- **The first design for the open pages' slice would have broken the token page on deploy.** It added an argument to `authorize_demo_request`. Code that sends the argument fails against a database that does not have it yet, and the code deploys the moment a pull request merges while the migration is applied by hand. Fix: no new argument; the database checks the slice last and the app decides what that means (D72). Lesson: when code and schema ship separately, each has to work with the old version of the other.

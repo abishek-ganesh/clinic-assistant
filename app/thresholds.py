@@ -26,6 +26,18 @@ MAX_QUESTION_CHARS = 500
 DEFAULT_MAX_TOKENS = 1024
 MAX_MAX_TOKENS = 4096
 
+# Class endpoint: the largest prompt accepted, in UTF-8 bytes of system plus messages. That
+# is about 20,000 tokens of English, several times the largest prompt a student has sent.
+# Bytes need no tokenizer call, and no text packs more than about one token into a byte, so
+# this also keeps every prompt under 100,000 tokens, where Haiku 5.5's price goes up
+# fivefold and the price table in app/access.py would stop being right.
+MAX_PROMPT_BYTES = 80_000
+
+# Class endpoint: the most turns in one request, after neighbours from the same role are
+# merged. Each turn costs a few tokens of its own that the byte count cannot see, so
+# without this a prompt of thousands of one-letter turns would slip under the size limit.
+MAX_PROMPT_TURNS = 200
+
 # Handbook chunking: target size and hard cap, in approximate tokens.
 CHUNK_MAX_TOKENS = 350
 
@@ -40,9 +52,20 @@ AVAILABILITY_MAX_SLOTS = 10
 PROPOSAL_TTL_SECONDS = 600
 
 # Booking page: longest message, most earlier turns sent back, and longest earlier turn.
+# Every model call in a turn resends the history, so its length sets what a turn can cost.
+# 16 turns is eight exchanges; a booking takes three or four.
 MAX_BOOKING_MESSAGE_CHARS = 500
-MAX_BOOKING_HISTORY = 30
+MAX_BOOKING_HISTORY = 16
 MAX_BOOKING_TURN_CHARS = 2000
+
+# Spend held against the budget while a request is running, in USD: about the most one
+# request on that page can cost. The usage row starts with this amount and gets the real
+# cost when the request ends, so a request that times out is still counted. The demo makes
+# one short model call. A booking turn can make AGENT_MAX_MODEL_CALLS calls, each one
+# resending the history. The class endpoint works its own out from the prompt's size and
+# max_tokens (see app/main.py).
+ASK_RESERVE_USD = 0.001
+BOOKING_RESERVE_USD = 0.015
 
 # Token page: longest email (the limit in the email standard) and longest class code accepted.
 MAX_EMAIL_CHARS = 254

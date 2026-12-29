@@ -15,7 +15,12 @@ from app.openai_compat import (
     stream_chunk,
     translate_request,
 )
-from app.thresholds import DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS
+from app.thresholds import (
+    DEFAULT_MAX_TOKENS,
+    MAX_MAX_TOKENS,
+    MAX_PROMPT_BYTES,
+    MAX_PROMPT_TURNS,
+)
 
 USER = {"role": "user", "content": "Hello"}
 
@@ -70,7 +75,80 @@ def test_minimal_request_gets_defaults():
         max_tokens=DEFAULT_MAX_TOKENS,
         stream=False,
         ignored_params=[],
+        prompt_bytes=5,
     )
+
+
+# translate_request: prompt size
+
+
+def test_prompt_bytes_counts_system_and_every_turn_in_utf8():
+    request = translate_request(
+        body(
+            messages=[
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "café"},
+                {"role": "assistant", "content": "Yes?"},
+                {"role": "user", "content": "Go on"},
+            ]
+        )
+    )
+    # "café" is 4 characters and 5 bytes
+    assert request.prompt_bytes == 9 + 5 + 4 + 5
+
+
+def test_a_prompt_at_the_size_limit_is_accepted():
+    request = translate_request(
+        body(messages=[{"role": "user", "content": "x" * MAX_PROMPT_BYTES}])
+    )
+    assert request.prompt_bytes == MAX_PROMPT_BYTES
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [{"role": "user", "content": "x" * (MAX_PROMPT_BYTES + 1)}],
+        # Size is counted in bytes, so fewer characters of a wider script reach the limit
+        [{"role": "user", "content": "é" * (MAX_PROMPT_BYTES // 2 + 1)}],
+        [
+            {"role": "system", "content": "x" * (MAX_PROMPT_BYTES // 2)},
+            {"role": "user", "content": "x" * (MAX_PROMPT_BYTES // 2 + 1)},
+        ],
+    ],
+)
+def test_a_prompt_over_the_size_limit_is_a_400(messages):
+    with pytest.raises(UnsupportedRequest) as raised:
+        translate_request(body(messages=messages))
+
+    assert raised.value.status == 400
+    assert raised.value.code == "context_length_exceeded"
+    assert raised.value.param == "messages"
+    assert f"{MAX_PROMPT_BYTES:,}" in raised.value.message
+
+
+def alternating_turns(count: int) -> list[dict]:
+    roles = ("user", "assistant")
+    return [{"role": roles[index % 2], "content": "x"} for index in range(count)]
+
+
+def test_a_conversation_at_the_turn_limit_is_accepted():
+    request = translate_request(body(messages=alternating_turns(MAX_PROMPT_TURNS)[:-1]))
+    assert len(request.messages) == MAX_PROMPT_TURNS - 1
+
+
+def test_a_conversation_over_the_turn_limit_is_a_400():
+    # Tiny in bytes, but every turn adds tokens of its own that the byte count cannot see
+    with pytest.raises(UnsupportedRequest) as raised:
+        translate_request(body(messages=alternating_turns(MAX_PROMPT_TURNS + 1)))
+
+    assert raised.value.status == 400
+    assert raised.value.code == "context_length_exceeded"
+    assert str(MAX_PROMPT_TURNS) in raised.value.message
+
+
+def test_neighbouring_turns_from_one_role_count_once():
+    messages = [{"role": "user", "content": "x"}] * (MAX_PROMPT_TURNS * 2)
+    assert len(translate_request(body(messages=messages)).messages) == 1
 
 
 # translate_request: model

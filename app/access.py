@@ -20,8 +20,9 @@ TOKEN_PATTERN = re.compile(r"sk-bootcamp-[A-Za-z0-9_-]{32}")
 # tokens apart when a student pastes the beginning of theirs, far too few to guess the rest.
 PREFIX_LENGTH = len(TOKEN_START) + 6
 
-# USD per million tokens (input, output), for prompts up to 100K tokens. Models not listed
-# here (the local Ollama fallback) cost nothing.
+# USD per million tokens (input, output), for prompts up to 100K tokens. Longer prompts cost
+# more, and MAX_PROMPT_BYTES in app/thresholds.py keeps the class endpoint below that size.
+# Models not listed here (the local Ollama fallback) cost nothing.
 PRICES_PER_MILLION = {
     "claude-haiku-5-5": (0.10, 0.50),
 }
@@ -62,12 +63,26 @@ DENIALS: dict[str, Denial] = {
         "rate_limit_exceeded",
         "You have reached today's request limit. It resets at midnight Eastern time.",
     ),
+    "spend_limit_day": Denial(
+        429,
+        "rate_limit_error",
+        "rate_limit_exceeded",
+        "This token has used its share of the class budget for today. It resets at midnight "
+        "Eastern time. Shorter prompts and a smaller max_tokens make it last longer.",
+    ),
     "spend_cap": Denial(
         429,
         "insufficient_quota",
         "insufficient_quota",
         "The class budget for this month is used up, so no requests are being served. "
         "Retrying will not help. Let your instructor know.",
+    ),
+    "open_spend_cap": Denial(
+        429,
+        "insufficient_quota",
+        "insufficient_quota",
+        "The public demo has used its budget for this month, so it is paused. "
+        "Retrying will not help. Class tokens still work.",
     ),
     "kill_switch": Denial(
         503,
@@ -126,11 +141,19 @@ async def authorize(token: str | None) -> AccessDecision:
     return AccessDecision.model_validate(result.data)
 
 
-async def authorize_demo(ip: str) -> AccessDecision:
-    """Allow or deny a demo-page request from this client IP."""
+async def authorize_demo(ip: str, uses_model: bool = True) -> AccessDecision:
+    """Allow or deny an open-surface request from this client IP.
+
+    uses_model is False for the token page and the MCP tools. They call no paid model, so
+    the open pages running out of budget must not stop a student getting a token.
+    """
     db = await get_db()
     result = await db.rpc("authorize_demo_request", {"p_ip_hash": hash_ip(ip)}).execute()
-    return AccessDecision.model_validate(result.data)
+    decision = AccessDecision.model_validate(result.data)
+    if decision.reason == "open_spend_cap" and not uses_model:
+        # The database checks the open pages' budget last, so every other limit has passed
+        return AccessDecision(allowed=True)
+    return decision
 
 
 async def start_token_request(email: str, class_code: str, ip_hash: str) -> tuple[str | None, dict]:
@@ -176,6 +199,32 @@ def estimate_cost(model: str | None, input_tokens: int, output_tokens: int) -> f
     return (input_tokens * input_price + output_tokens * output_price) / 1_000_000
 
 
+def _result_fields(
+    outcome: str,
+    status: int,
+    model: str | None,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    latency_ms: int | None,
+    detail: str | None,
+    ignored_params: list[str] | None,
+    judgments: dict | None,
+) -> dict:
+    """The usage_log columns that say how a request ended and what it cost."""
+    return {
+        "outcome": outcome,
+        "status": status,
+        "model": model,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "latency_ms": latency_ms,
+        "detail": detail,
+        "ignored_params": ignored_params,
+        "judgments": judgments,
+        "estimated_cost_usd": estimate_cost(model, input_tokens or 0, output_tokens or 0),
+    }
+
+
 async def log_usage(
     *,
     surface: str,
@@ -191,22 +240,21 @@ async def log_usage(
     ignored_params: list[str] | None = None,
     judgments: dict | None = None,
 ) -> None:
-    """Write one usage_log row. Denials use outcome "denied" with the reason in detail."""
+    """Write one usage_log row for a request that is already over.
+
+    For requests that never reach a paid model: denials (outcome "denied", the reason in
+    detail), invalid requests, the token page, the MCP tools. A request that will call the
+    model uses start_usage and finish_usage instead.
+    """
     row = {
         "surface": surface,
-        "outcome": outcome,
-        "status": status,
         "token_id": token_id,
         "client_ip_hash": client_ip_hash,
-        "model": model,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "latency_ms": latency_ms,
-        "detail": detail,
-        "ignored_params": ignored_params,
-        "judgments": judgments,
-        "estimated_cost_usd": estimate_cost(model, input_tokens or 0, output_tokens or 0),
-    }
+        **_result_fields(
+            outcome, status, model, input_tokens, output_tokens,
+            latency_ms, detail, ignored_params, judgments,
+        ),
+    }  # fmt: skip
     # The user already has (or is about to get) their answer: a failed log write must not
     # turn that into an error.
     try:
@@ -214,3 +262,64 @@ async def log_usage(
         await db.table("usage_log").insert(row).execute()
     except Exception:
         logger.exception("usage_log insert failed (surface=%s outcome=%s)", surface, outcome)
+
+
+async def start_usage(
+    *,
+    surface: str,
+    reserve_usd: float,
+    token_id: str | None = None,
+    client_ip_hash: str | None = None,
+) -> int:
+    """Write a request's usage_log row before the model is called. Returns the row's id.
+
+    The row holds reserve_usd, about the most the request can cost, so the limit checks
+    count it while it is still running. finish_usage swaps in the real cost once it is
+    known. A request that never gets that far (a timeout, a stream the client dropped, a
+    failure part way) keeps the reserve, so it is counted high rather than missed. A
+    failure here is raised: the caller refuses the request, rather than run a model call
+    nobody is counting.
+    """
+    row = {
+        "surface": surface,
+        "outcome": "started",
+        "token_id": token_id,
+        "client_ip_hash": client_ip_hash,
+        "estimated_cost_usd": reserve_usd,
+    }
+    db = await get_db()
+    result = await db.table("usage_log").insert(row).execute()
+    return result.data[0]["id"]
+
+
+async def finish_usage(
+    usage_id: int,
+    *,
+    outcome: str,
+    status: int,
+    model: str | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    latency_ms: int | None = None,
+    detail: str | None = None,
+    ignored_params: list[str] | None = None,
+    judgments: dict | None = None,
+) -> None:
+    """Fill in the row start_usage wrote: how the request ended and what it really cost.
+
+    Token counts of None mean nobody knows what was used: the request failed, perhaps after
+    the provider had already billed part of it. The row then keeps its reserve.
+    """
+    fields = _result_fields(
+        outcome, status, model, input_tokens, output_tokens,
+        latency_ms, detail, ignored_params, judgments,
+    )  # fmt: skip
+    if input_tokens is None and output_tokens is None:
+        del fields["estimated_cost_usd"]
+    # Same reasoning as log_usage. If this write fails the row keeps its reserve, which
+    # overstates the spend and never understates it.
+    try:
+        db = await get_db()
+        await db.table("usage_log").update(fields).eq("id", usage_id).execute()
+    except Exception:
+        logger.exception("usage_log update failed (id=%s outcome=%s)", usage_id, outcome)

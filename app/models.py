@@ -60,6 +60,8 @@ class ChatRequest(BaseModel):
     max_tokens: int
     stream: bool
     ignored_params: list[str]
+    # UTF-8 size of system plus messages: a ceiling on input tokens, used to reserve spend
+    prompt_bytes: int
 
 
 class ChatResult(BaseModel):
@@ -82,8 +84,10 @@ class AccessDecision(BaseModel):
             "invalid_token",
             "revoked",
             "spend_cap",
+            "open_spend_cap",
             "rate_limit_minute",
             "rate_limit_day",
+            "spend_limit_day",
         ]
         | None
     ) = None
