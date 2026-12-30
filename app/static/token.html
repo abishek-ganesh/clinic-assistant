@@ -39,6 +39,8 @@
       <p>For calling a model from your own code: a notebook, a script or an app. The other pages work without one.</p>
     </div>
 
+    <p class="demo-note">AI teaching demo. Never enter real patient or personal health information.</p>
+
     <ul class="facts" aria-label="About tokens">
       <li class="fact card">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 9l-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></svg>
@@ -99,6 +101,15 @@
         <p id="error-title" class="error-title"></p>
         <p id="error-help" class="error-help"></p>
       </div>
+    </section>
+
+    <section class="data-notice" aria-labelledby="title-data">
+      <h2 id="title-data">Your data</h2>
+      <ul class="more-list">
+        <li><b>Stored, in Supabase:</b> your email, a hash of your token, and a log of each request: time, size, cost and result. For visits to these pages, the log has a scrambled form of your IP address.</li>
+        <li><b>Not stored by this app:</b> what you type, or what the model answers.</li>
+        <li><b>Who processes it:</b> Anthropic runs the model behind your token and the Ask and Book pages. TypeSafe and Voyage AI also receive questions typed on the Ask page. Resend delivers the token email. Vercel hosts the app.</li>
+      </ul>
     </section>
 
     <section class="next" aria-labelledby="title-next">

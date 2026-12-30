@@ -682,6 +682,14 @@ main.wrap { padding-top: var(--space-6); padding-bottom: var(--space-7); }
   color: var(--alarm-ink);
   font-size: 0.875rem;
 }
+.demo-note {
+  padding: var(--space-2) var(--space-4);
+  background: var(--teal-tint);
+  border-radius: var(--radius-small);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
 .safety-note svg { flex: 0 0 auto; color: var(--alarm); }
 
 .meta {
