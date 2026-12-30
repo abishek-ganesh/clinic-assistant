@@ -381,6 +381,13 @@ A read-only check of the code, the live database and the deployed site found no 
 - **Chose:** `git.deploymentEnabled` in `vercel.json`: every branch off, `main` and `preview/**` on. Vercel reads it from the pushed commit. A pull request is checked by CI instead, and pushing a branch named `preview/<anything>` makes a preview on purpose.
 - **Watch for:** renaming the default branch without changing this file stops production deploys.
 
+### D78. One line against real health information, and a data notice on the token page
+- **Context:** the header said "Fictional clinic, not medical advice", which does not tell anyone to keep real health details out. What people type goes to outside model providers. The token page named "our email provider" and nobody else.
+- **Considered:** a consent checkbox or a pop-up (friction on every visit, for a demo that wants no personal data); a separate privacy page (one more tab, and nobody opens it); filtering health details out of prompts in code (it would miss some, and the demo's own examples describe symptoms).
+- **Chose:** the same line on Ask, Book and API token, next to where people type, and a three-line "Your data" section on the token page: what is stored, what is not, and which company processes what. The table in ARCHITECTURE.md stays the full version.
+- **Watch for:** a new provider, or a new column that holds prompt text, makes the notice wrong. Change it in the same pull request.
+- **Teaching angle:** say it where the typing happens. A warning on a page nobody opens protects nobody.
+
 ## What broke and how we fixed it
 
 ### Phase 0
