@@ -388,6 +388,12 @@ A read-only check of the code, the live database and the deployed site found no 
 - **Watch for:** a new provider, or a new column that holds prompt text, makes the notice wrong. Change it in the same pull request.
 - **Teaching angle:** say it where the typing happens. A warning on a page nobody opens protects nobody.
 
+### D79. `supabase` stays below 3
+- **Context:** Dependabot's first Python pull request (#3) moved `supabase` to 3.0.0a1, a test release that no longer exports `acreate_client`, so every test file failed to import. `supabase>=2.33.0` allowed it.
+- **Considered:** ignore `supabase` in `dependabot.yml` (then its fixes stop arriving too); cap every package (a lot of upkeep for one problem).
+- **Chose:** `supabase>=2.33.0,<3` in `pyproject.toml`. The other packages move to their newest release that was at least a week old, so a bad release has time to be noticed first.
+- **Watch for:** when supabase 3 is stable, read its migration notes and lift the cap on purpose.
+
 ## What broke and how we fixed it
 
 ### Phase 0
